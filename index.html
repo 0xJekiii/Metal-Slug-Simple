@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Metal Slug Mini - Boss Edition</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #1a1a1a;
+            font-family: 'Courier New', Courier, monospace;
+        }
+        canvas {
+            display: block;
+            background: linear-gradient(to bottom, #1e3a8a 0%, #3b82f6 100%);
+            margin: 0 auto;
+            box-shadow: 0 0 50px rgba(0,0,0,0.8);
+            touch-action: none;
+        }
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #fff;
+            text-shadow: 2px 2px #000;
+            pointer-events: none;
+            z-index: 10;
+        }
+        .hp-bar-bg {
+            width: 200px;
+            height: 15px;
+            background: #333;
+            border: 2px solid #fff;
+            margin-top: 5px;
+        }
+        #hp-bar-fill {
+            width: 100%;
+            height: 100%;
+            background: #ef4444;
+            transition: width 0.3s;
+        }
+        #boss-ui {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            text-align: right;
+            display: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        <h1 class="text-2xl font-bold">STAGE: <span id="stage-num">1</span></h1>
+        <h2 class="text-xl font-bold">SKOR: <span id="score">0</span></h2>
+        <p class="font-bold mt-2 text-sm">DARAH PLAYER</p>
+        <div class="hp-bar-bg">
+            <div id="hp-bar-fill"></div>
+        </div>
+        <p class="text-xs mt-1 opacity-80">TARGET: <span id="target-score">500</span> SKOR</p>
+    </div>
+
+    <div id="boss-ui" class="z-10">
+        <h2 class="text-red-500 text-2xl font-black italic">BOSS: MEGA TANK</h2>
+        <div class="hp-bar-bg w-64 ml-auto border-red-500">
+            <div id="boss-hp-fill" class="h-full bg-red-600 w-full transition-all"></div>
+        </div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- Overlay Pesan -->
+    <div id="msg-box" class="fixed inset-0 flex items-center justify-center bg-black bg-opacity-80 hidden z-50">
+        <div class="bg-gray-900 border-4 border-yellow-500 p-10 rounded-lg text-center text-white max-w-md">
+            <h2 id="msg-title" class="text-4xl font-black mb-4 italic text-yellow-500">STAGE CLEAR!</h2>
+            <p id="msg-text" class="mb-8 text-lg">Kamu berhasil mengamankan area.</p>
+            <button id="msg-btn" onclick="nextAction()" class="bg-yellow-500 text-black px-10 py-4 rounded font-black hover:bg-yellow-400 transition-transform active:scale-95">LANJUTKAN</button>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreElement = document.getElementById('score');
+        const stageElement = document.getElementById('stage-num');
+        const targetElement = document.getElementById('target-score');
+        const hpBarFill = document.getElementById('hp-bar-fill');
+        const bossUi = document.getElementById('boss-ui');
+        const bossHpFill = document.getElementById('boss-hp-fill');
+        const msgBox = document.getElementById('msg-box');
+        const msgTitle = document.getElementById('msg-title');
+        const msgText = document.getElementById('msg-text');
+        const msgBtn = document.getElementById('msg-btn');
+
+        // Game State
+        let gameActive = true;
+        let score = 0;
+        let health = 100;
+        let currentStage = 1;
+        let isBossLevel = false;
+        let stageTarget = 500;
+
+        // Config
+        const GRAVITY = 0.8;
+        const PLAYER_SPEED = 5;
+        const JUMP_FORCE = -14;
+        const KNOCKBACK_FORCE = 8;
+        const SHOOT_COOLDOWN = 12;
+
+        const player = {
+            x: 150, y: 0, width: 45, height: 65,
+            color: '#d2b48c', velX: 0, velY: 0,
+            jumping: false, facingLeft: false,
+            hitTimer: 0, shootTimer: 0, bullets: []
+        };
+
+        let enemies = [];
+        let particles = [];
+        let boss = null;
+        let keys = {};
+
+        function resize() {
+            canvas.width = Math.min(window.innerWidth, 1000);
+            canvas.height = 450;
+            player.y = canvas.height - player.height - 40;
+        }
+
+        window.addEventListener('resize', resize);
+        resize();
+
+        window.addEventListener('keydown', e => keys[e.code] = true);
+        window.addEventListener('keyup', e => keys[e.code] = false);
+
+        function shoot() {
+            player.bullets.push({
+                x: player.facingLeft ? player.x - 5 : player.x + player.width + 5,
+                y: player.y + 25,
+                vx: player.facingLeft ? -15 : 15,
+                size: 6
+            });
+        }
+
+        function createEnemy() {
+            if (isBossLevel || !gameActive) return;
+            
+            const spawnRate = 0.01 + (currentStage * 0.005);
+            if (Math.random() < spawnRate) {
+                enemies.push({
+                    x: canvas.width + 50,
+                    y: canvas.height - 85,
+                    width: 50, height: 45,
+                    hp: 2 + currentStage,
+                    speed: 1.5 + (currentStage * 0.5) + Math.random() * 2,
+                    color: currentStage === 2 ? '#444' : '#3d441e'
+                });
+            }
+        }
+
+        function spawnBoss() {
+            isBossLevel = true;
+            bossUi.style.display = 'block';
+            boss = {
+                x: canvas.width + 200,
+                y: canvas.height - 150,
+                width: 150, height: 110,
+                hp: 100, maxHp: 100,
+                speed: 1,
+                state: 'entering', // entering, moving, attacking
+                attackTimer: 0
+            };
+        }
+
+        function createExplosion(x, y, color, count = 8) {
+            for (let i = 0; i < count; i++) {
+                particles.push({
+                    x, y,
+                    vx: (Math.random() - 0.5) * 15,
+                    vy: (Math.random() - 0.5) * 15,
+                    life: 30, color: color || '#ff4500'
+                });
+            }
+        }
+
+        function update() {
+            if (!gameActive) return;
+
+            // Player Movement
+            if (keys['ArrowLeft'] || keys['KeyA']) { player.velX = -PLAYER_SPEED; player.facingLeft = true; }
+            else if (keys['ArrowRight'] || keys['KeyD']) { player.velX = PLAYER_SPEED; player.facingLeft = false; }
+            else { player.velX *= 0.8; if(Math.abs(player.velX) < 0.1) player.velX = 0; }
+
+            if ((keys['ArrowUp'] || keys['KeyW'] || keys['Space']) && !player.jumping) {
+                player.velY = JUMP_FORCE; player.jumping = true;
+            }
+
+            player.shootTimer++;
+            if (player.shootTimer >= SHOOT_COOLDOWN) { shoot(); player.shootTimer = 0; }
+
+            player.x += player.velX;
+            player.y += player.velY;
+            player.velY += GRAVITY;
+            if (player.hitTimer > 0) player.hitTimer--;
+
+            // Boundary
+            if (player.x < 0) player.x = 0;
+            if (player.x > canvas.width - player.width) player.x = canvas.width - player.width;
+
+            // Ground collision
+            const groundY = canvas.height - 40;
+            if (player.y > groundY - player.height) {
+                player.y = groundY - player.height;
+                player.velY = 0; player.jumping = false;
+            }
+
+            // Bullets
+            player.bullets.forEach((b, i) => {
+                b.x += b.vx;
+                if (b.x < -100 || b.x > canvas.width + 100) player.bullets.splice(i, 1);
+            });
+
+            // Enemies
+            enemies.forEach((en, i) => {
+                en.x -= en.speed;
+                player.bullets.forEach((b, bi) => {
+                    if (b.x < en.x + en.width && b.x + b.size > en.x && b.y < en.y + en.height && b.y + b.size > en.y) {
+                        en.hp--; player.bullets.splice(bi, 1);
+                        createExplosion(en.x + en.width/2, en.y + en.height/2, '#fff', 3);
+                    }
+                });
+                if (en.hp <= 0) {
+                    createExplosion(en.x + en.width/2, en.y + en.height/2, '#ffaa00', 10);
+                    enemies.splice(i, 1); score += 50; scoreElement.innerText = score;
+                    checkStageProgress();
+                }
+                if (en.x < player.x + player.width && en.x + en.width > player.x && en.y < player.y + player.height && en.y + en.height > player.y) {
+                    takeDamage(15, en.x + en.width/2);
+                }
+                if (en.x < -100) enemies.splice(i, 1);
+            });
+
+            // Boss Logic
+            if (boss) {
+                if (boss.state === 'entering') {
+                    boss.x -= 2;
+                    if (boss.x <= canvas.width - boss.width - 50) boss.state = 'moving';
+                } else if (boss.state === 'moving') {
+                    boss.x += Math.sin(Date.now() / 1000) * 2;
+                    boss.attackTimer++;
+                    if (boss.attackTimer > 60) {
+                        // Boss Shoot
+                        particles.push({
+                            x: boss.x, y: boss.y + 40,
+                            vx: -8, vy: 0, life: 100, color: '#f00', isEnemyBullet: true
+                        });
+                        boss.attackTimer = 0;
+                    }
+                }
+
+                // Bullet vs Boss
+                player.bullets.forEach((b, bi) => {
+                    if (b.x < boss.x + boss.width && b.x + b.size > boss.x && b.y < boss.y + boss.height && b.y + b.size > boss.y) {
+                        boss.hp -= 2;
+                        player.bullets.splice(bi, 1);
+                        bossHpFill.style.width = (boss.hp / boss.maxHp * 100) + '%';
+                        createExplosion(b.x, b.y, '#fff', 4);
+                    }
+                });
+
+                if (boss.hp <= 0) {
+                    createExplosion(boss.x + boss.width/2, boss.y + boss.height/2, '#ffaa00', 50);
+                    boss = null;
+                    score += 5000;
+                    scoreElement.innerText = score;
+                    showOverlay("MISI SELESAI!", "Kamu berhasil mengalahkan Boss!", "MENANG");
+                }
+            }
+
+            // Particles & Boss Bullets
+            particles.forEach((p, i) => {
+                p.x += p.vx; p.y += p.vy; p.life--;
+                if (p.isEnemyBullet) {
+                    if (p.x < player.x + player.width && p.x > player.x && p.y < player.y + player.height && p.y > player.y) {
+                        takeDamage(20, p.x);
+                        particles.splice(i, 1);
+                    }
+                }
+                if (p.life <= 0) particles.splice(i, 1);
+            });
+
+            createEnemy();
+        }
+
+        function takeDamage(amt, sourceX) {
+            if (player.hitTimer === 0) {
+                health -= amt;
+                player.hitTimer = 40;
+                const dir = (player.x + player.width/2 > sourceX) ? 1 : -1;
+                player.velX = dir * KNOCKBACK_FORCE;
+                player.velY = -5;
+                hpBarFill.style.width = Math.max(0, health) + '%';
+                createExplosion(player.x + player.width/2, player.y + player.height/2, '#ff0000', 10);
+                if (health <= 0) showOverlay("GAME OVER", "Kamu gugur dalam tugas.", "ULANGI");
+            }
+        }
+
+        function checkStageProgress() {
+            if (isBossLevel) return;
+            if (score >= stageTarget) {
+                if (currentStage < 3) {
+                    showOverlay(`STAGE ${currentStage} CLEAR`, `Bersiap untuk Stage ${currentStage + 1}`, "LANJUT");
+                } else if (currentStage === 3 && !isBossLevel) {
+                    showOverlay("PERINGATAN!", "Boss terdeteksi mendekat!", "BOSS FIGHT");
+                }
+            }
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // Ground & BG
+            ctx.fillStyle = currentStage === 2 ? '#111' : '#4d3319';
+            ctx.fillRect(0, canvas.height - 40, canvas.width, 40);
+            ctx.fillStyle = currentStage === 2 ? '#333' : '#3a5a40';
+            ctx.fillRect(0, canvas.height - 45, canvas.width, 8);
+
+            // Player
+            if (!(player.hitTimer > 0 && Math.floor(player.hitTimer / 4) % 2 === 0)) {
+                ctx.save();
+                ctx.translate(player.x + player.width/2, player.y + player.height/2);
+                if(player.facingLeft) ctx.scale(-1, 1);
+                ctx.fillStyle = player.color;
+                ctx.fillRect(-player.width/2, -player.height/2, player.width, player.height);
+                ctx.fillStyle = '#556b2f'; ctx.fillRect(-22, -35, 40, 22); // Helmet
+                ctx.fillStyle = '#1a1a1a'; ctx.fillRect(5, 0, 35, 10); // Gun
+                ctx.restore();
+            }
+
+            // Bullets
+            player.bullets.forEach(b => {
+                ctx.fillStyle = '#ffff00';
+                ctx.beginPath(); ctx.arc(b.x, b.y, b.size, 0, Math.PI*2); ctx.fill();
+            });
+
+            // Enemies
+            enemies.forEach(en => {
+                ctx.fillStyle = en.color;
+                ctx.fillRect(en.x, en.y, en.width, en.height);
+                ctx.fillStyle = '#111'; ctx.fillRect(en.x - 5, en.y + en.height - 10, en.width + 10, 12);
+            });
+
+            // Boss
+            if (boss) {
+                ctx.fillStyle = '#222';
+                ctx.fillRect(boss.x, boss.y, boss.width, boss.height);
+                ctx.fillStyle = '#444';
+                ctx.fillRect(boss.x - 40, boss.y + 30, 50, 20); // Big Cannon
+                // Tracks
+                ctx.fillStyle = '#000';
+                ctx.fillRect(boss.x - 10, boss.y + boss.height - 20, boss.width + 20, 30);
+                // Detail
+                ctx.fillStyle = '#f00';
+                ctx.fillRect(boss.x + 20, boss.y + 10, 10, 10);
+            }
+
+            // Particles
+            particles.forEach(p => {
+                ctx.globalAlpha = p.life / 30;
+                ctx.fillStyle = p.color;
+                if (p.isEnemyBullet) {
+                    ctx.beginPath(); ctx.arc(p.x, p.y, 8, 0, Math.PI*2); ctx.fill();
+                } else {
+                    ctx.fillRect(p.x, p.y, 5, 5);
+                }
+            });
+            ctx.globalAlpha = 1;
+        }
+
+        function showOverlay(title, text, btnLabel) {
+            gameActive = false;
+            msgTitle.innerText = title;
+            msgText.innerText = text;
+            msgBtn.innerText = btnLabel;
+            msgBox.classList.remove('hidden');
+        }
+
+        function nextAction() {
+            const label = msgBtn.innerText;
+            if (label === "LANJUT") {
+                currentStage++;
+                stageTarget += 1000;
+                stageElement.innerText = currentStage;
+                targetElement.innerText = stageTarget;
+                resetPosition();
+            } else if (label === "BOSS FIGHT") {
+                spawnBoss();
+                msgBox.classList.add('hidden');
+                gameActive = true;
+            } else {
+                resetGame();
+            }
+            msgBox.classList.add('hidden');
+            gameActive = true;
+        }
+
+        function resetPosition() {
+            player.x = 100;
+            enemies = [];
+            player.bullets = [];
+        }
+
+        function resetGame() {
+            score = 0; health = 100; currentStage = 1; stageTarget = 500;
+            isBossLevel = false; boss = null;
+            bossUi.style.display = 'none';
+            stageElement.innerText = '1';
+            targetElement.innerText = '500';
+            hpBarFill.style.width = '100%';
+            scoreElement.innerText = '0';
+            resetPosition();
+        }
+
+        function gameLoop() {
+            update();
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+
+        window.onload = gameLoop;
+    </script>
+</body>
+</html>
